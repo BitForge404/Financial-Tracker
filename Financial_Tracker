@@ -1,0 +1,418 @@
+# Financial Tracker Application
+
+import tkinter as tk
+from tkinter import messagebox
+import matplotlib.pyplot as plt
+from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+from matplotlib.figure import Figure
+import numpy as np
+import sqlite3
+import os
+
+# Color palette
+BG_COLOR = "#0a0e27"
+SECTION_BG = "#141829"
+TEXT_COLOR = "#f0f0f0"
+SECONDARY_TEXT = "#b0b0b0"
+ACCENT_COLOR = "#7c3aed"
+ACCENT_HOVER = "#9333ea"
+GAUGE_COLORS = ["#00d4ff", "#00ff88", "#ffaa00"]
+
+# Font definitions
+TITLE_FONT = ("Arial", 28, "bold")
+BALANCE_FONT = ("Arial", 56, "bold")
+SECTION_TITLE_FONT = ("Arial", 13, "bold")
+INPUT_FONT = ("Arial", 13)
+BUTTON_FONT = ("Arial", 12, "bold")
+GAUGE_LABEL_FONT = ("Arial", 11)
+DB_PATH = "financial_tracker.db"
+
+
+class FinancialTracker:
+    """Manages balance tracking and updates."""
+    balances_history = []
+    adjustment_count = []
+    
+    def __init__(self, balance_label=None, entry_field=None, canvas=None, axes=None, 
+                 gauge_canvases=None, gauge_axes=None):
+        self.balance = 0
+        self.balance_label = balance_label
+        self.entry_field = entry_field
+        self.canvas = canvas
+        self.axes = axes
+        self.gauge_canvases = gauge_canvases or []
+        self.gauge_axes = gauge_axes or []
+        self.init_database()
+        self.load_data()
+
+    def adjust_balance(self, amount):
+        """Add or subtract from balance and update the display."""
+        self.balance += amount
+        self.balances_history.append(self.balance)
+        self.adjustment_count.append(len(self.balances_history))
+        print(f"Balance adjusted by {amount}. New balance: {self.balance}")
+        self._update_display()
+        self._update_graph()
+        self._update_gauges()
+        self._clear_input()
+        self.save_data()
+
+    def init_database(self):
+        """Initialize the database."""
+        conn = sqlite3.connect(DB_PATH)
+        cursor = conn.cursor()
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS tracker_data (
+                id INTEGER PRIMARY KEY,
+                balance REAL,
+                history_entry REAL
+            )
+        ''')
+        conn.commit()
+        conn.close()
+
+    def save_data(self):
+        """Save balance history to database."""
+        conn = sqlite3.connect(DB_PATH)
+        cursor = conn.cursor()
+        cursor.execute('DELETE FROM tracker_data')
+        
+        cursor.execute('INSERT INTO tracker_data (id, balance) VALUES (1, ?)', (self.balance,))
+        
+        for i, balance in enumerate(self.balances_history):
+            cursor.execute('INSERT INTO tracker_data (balance, history_entry) VALUES (?, ?)', 
+                          (self.balance, balance))
+        
+        conn.commit()
+        conn.close()
+
+    def load_data(self):
+        """Load balance history from database."""
+        if not os.path.exists(DB_PATH):
+            return
+        
+        conn = sqlite3.connect(DB_PATH)
+        cursor = conn.cursor()
+        
+        cursor.execute('SELECT balance FROM tracker_data WHERE id = 1')
+        result = cursor.fetchone()
+        if result:
+            self.balance = result[0]
+        
+        cursor.execute('SELECT history_entry FROM tracker_data WHERE history_entry IS NOT NULL')
+        rows = cursor.fetchall()
+        self.balances_history = [row[0] for row in rows]
+        self.adjustment_count = list(range(1, len(self.balances_history) + 1))
+        
+        conn.close()
+
+    def reset_data(self):
+        """Reset all data and clear database."""
+        self.balance = 0
+        self.balances_history = []
+        self.adjustment_count = []
+        
+        if os.path.exists(DB_PATH):
+            os.remove(DB_PATH)
+        
+        self.init_database()
+        self._update_display()
+        self._update_graph()
+        self._update_gauges()
+
+    def _update_display(self):
+        """Update the balance label."""
+        if self.balance_label:
+            self.balance_label.config(text=f"Current Balance: ${self.balance:.2f}")
+
+    def _update_graph(self):
+        """Redraw the graph with updated balance history."""
+        if self.canvas and self.axes:
+            self.axes.clear()
+            self.axes.plot(self.adjustment_count, self.balances_history, marker='o', 
+                          color=ACCENT_COLOR, linewidth=2.5, markersize=6, alpha=0.9)
+            self.axes.fill_between(self.adjustment_count, self.balances_history, alpha=0.15, color=ACCENT_COLOR)
+            self.axes.set_title("Balance Over Time", fontsize=13, color=TEXT_COLOR, pad=12, fontweight='bold')
+            self.axes.set_xlabel("Transaction #", fontsize=11, color=SECONDARY_TEXT)
+            self.axes.set_ylabel("Balance ($)", fontsize=11, color=SECONDARY_TEXT)
+            self.axes.grid(True, alpha=0.15, color='#444444', linestyle='--')
+            self.axes.set_facecolor(BG_COLOR)
+            self.axes.tick_params(colors=SECONDARY_TEXT, labelsize=10)
+            # Set x-axis ticks to show only integers
+            if len(self.adjustment_count) > 0:
+                max_count = int(max(self.adjustment_count))
+                if max_count > 0:
+                    self.axes.set_xticks(range(1, max_count + 1))
+            self.canvas.draw()
+
+    def _clear_input(self):
+        """Clear the entry field."""
+        if self.entry_field:
+            self.entry_field.delete(0, tk.END)
+
+    def _update_gauges(self):
+        """Update all gauge charts."""
+        milestones = [10000, 100000, 1000000]
+        for i, milestone in enumerate(milestones):
+            if i < len(self.gauge_axes):
+                self._draw_gauge(self.gauge_axes[i], self.gauge_canvases[i], 
+                               milestone, GAUGE_COLORS[i])
+
+    def _draw_gauge(self, ax, canvas, milestone, color):
+        """Draw a single gauge chart."""
+        ax.clear()
+        
+        # Calculate progress
+        next_milestone = ((self.balance // milestone) + 1) * milestone
+        current_progress = (self.balance % milestone) / milestone
+        
+        # Gauge parameters
+        theta = np.linspace(np.pi, 2*np.pi, 100)
+        
+        # Draw background arc
+        ax.plot(np.cos(theta), np.sin(theta), color='#444444', linewidth=8, alpha=0.4)
+        
+        # Draw progress arc
+        progress_theta = np.linspace(np.pi, np.pi + (np.pi * current_progress), 50)
+        ax.plot(np.cos(progress_theta), np.sin(progress_theta), 
+               color=color, linewidth=8)
+        
+        # Display value
+        value_text = f"${self.balance % milestone:,.0f}"
+        ax.text(0, 0.05, value_text, ha='center', va='center', 
+               color=color, fontsize=13, fontweight='bold')
+        
+        # Display milestone target
+        milestone_text = f"to ${next_milestone:,.0f}"
+        ax.text(0, -0.25, milestone_text, ha='center', va='center', 
+               color=SECONDARY_TEXT, fontsize=9, alpha=0.8)
+        
+        # Display percentage
+        percentage = int(current_progress * 100)
+        ax.text(0, -0.5, f"{percentage}%", ha='center', va='center', 
+               color=TEXT_COLOR, fontsize=11, fontweight='bold')
+        
+        ax.set_xlim(-1.5, 1.5)
+        ax.set_ylim(-1.2, 1.2)
+        ax.set_aspect('equal')
+        ax.axis('off')
+        ax.set_facecolor(SECTION_BG)
+        
+        canvas.draw()
+
+
+def adjust_balance_safe(tracker, entry):
+    """Wrapper to handle invalid input safely."""
+    try:
+        amount = float(entry.get())
+        tracker.adjust_balance(amount)
+    except ValueError:
+        messagebox.showerror("Invalid Input", "Please enter a valid number")
+
+
+def reset_app_safe(tracker):
+    """Ask for confirmation before resetting the app."""
+    if messagebox.askyesno("Reset App", "Are you sure you want to reset all data? This cannot be undone."):
+        tracker.reset_data()
+        messagebox.showinfo("Reset Complete", "App has been reset successfully.")
+
+
+def create_ui():
+    """Create and configure the main window and widgets."""
+    window = tk.Tk()
+    window.title("Financial Tracker")
+    window.geometry("1400x950")
+    window.configure(background=BG_COLOR)
+    
+    # Initialize tracker
+    tracker = FinancialTracker()
+    
+    # Main container
+    main_container = tk.Frame(window, background=BG_COLOR)
+    main_container.pack(fill=tk.BOTH, expand=True)
+    
+    # Title section
+    title_frame = tk.Frame(main_container, background=SECTION_BG, height=2)
+    title_frame.pack(fill=tk.X, padx=0, pady=0)
+    
+    title_label = tk.Label(
+        title_frame,
+        text="💰 Financial Tracker",
+        foreground=ACCENT_COLOR,
+        background=SECTION_BG,
+        font=TITLE_FONT
+    )
+    title_label.pack(pady=12)
+    
+    # Balance section
+    balance_section = tk.Frame(main_container, background=BG_COLOR)
+    balance_section.pack(fill=tk.X, padx=30, pady=20)
+    
+    balance_label = tk.Label(
+        balance_section,
+        text=f"${tracker.balance:,.2f}",
+        foreground=ACCENT_COLOR,
+        background=BG_COLOR,
+        font=BALANCE_FONT
+    )
+    balance_label.pack()
+    
+    balance_desc = tk.Label(
+        balance_section,
+        text="Current Balance",
+        foreground=SECONDARY_TEXT,
+        background=BG_COLOR,
+        font=("Arial", 12)
+    )
+    balance_desc.pack()
+    tracker.balance_label = balance_label
+    
+    # Input section
+    input_section = tk.Frame(main_container, background=SECTION_BG)
+    input_section.pack(fill=tk.X, padx=30, pady=(10, 20))
+    
+    input_label = tk.Label(
+        input_section,
+        text="Add or Subtract Amount",
+        foreground=TEXT_COLOR,
+        background=SECTION_BG,
+        font=SECTION_TITLE_FONT
+    )
+    input_label.pack(pady=(10, 8))
+    
+    input_frame = tk.Frame(input_section, background=SECTION_BG)
+    input_frame.pack(pady=8)
+    
+    amount_label = tk.Label(
+        input_frame,
+        text="Amount:",
+        foreground=TEXT_COLOR,
+        background=SECTION_BG,
+        font=INPUT_FONT
+    )
+    amount_label.pack(side=tk.LEFT, padx=5)
+    
+    amount_entry = tk.Entry(input_frame, font=INPUT_FONT, width=18, 
+                           bg="#1a1f3a", fg=TEXT_COLOR, 
+                           insertbackground=ACCENT_COLOR, relief=tk.FLAT, bd=8)
+    amount_entry.pack(side=tk.LEFT, padx=5)
+    tracker.entry_field = amount_entry
+    
+    # Button
+    adjust_button = tk.Button(
+        input_section,
+        text="✓ Adjust Balance",
+        font=BUTTON_FONT,
+        command=lambda: adjust_balance_safe(tracker, amount_entry),
+        bg=ACCENT_COLOR,
+        fg="white",
+        activebackground=ACCENT_HOVER,
+        activeforeground="white",
+        padx=25,
+        pady=8,
+        relief=tk.FLAT,
+        bd=0,
+        cursor="hand2"
+    )
+    adjust_button.pack(pady=(5, 8))
+    
+    # Reset button
+    reset_button = tk.Button(
+        input_section,
+        text="↻ Reset",
+        font=("Arial", 10),
+        command=lambda: reset_app_safe(tracker),
+        bg="#6b7280",
+        fg="white",
+        activebackground="#4b5563",
+        activeforeground="white",
+        padx=15,
+        pady=5,
+        relief=tk.FLAT,
+        bd=0,
+        cursor="hand2"
+    )
+    reset_button.pack(pady=(0, 10))
+    
+    # Gauges section header
+    gauges_header = tk.Frame(main_container, background=BG_COLOR)
+    gauges_header.pack(fill=tk.X, padx=30, pady=(10, 5))
+    
+    gauges_label = tk.Label(
+        gauges_header,
+        text="Milestone Progress",
+        foreground=TEXT_COLOR,
+        background=BG_COLOR,
+        font=SECTION_TITLE_FONT
+    )
+    gauges_label.pack(anchor=tk.W)
+    
+    # Gauges frame
+    gauges_frame = tk.Frame(main_container, background=BG_COLOR)
+    gauges_frame.pack(pady=0, fill=tk.BOTH, padx=20)
+    
+    gauge_titles = ["Next $10K", "Next $100K", "Next $1M"]
+    milestones = [10000, 100000, 1000000]
+    
+    for i, (title, color) in enumerate(zip(gauge_titles, GAUGE_COLORS)):
+        # Gauge container with subtle background
+        gauge_container = tk.Frame(gauges_frame, background=SECTION_BG, highlightthickness=0)
+        gauge_container.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=8, pady=2)
+        
+        # Gauge title
+        gauge_title = tk.Label(
+            gauge_container,
+            text=title,
+            foreground=color,
+            background=SECTION_BG,
+            font=("Arial", 12, "bold")
+        )
+        gauge_title.pack(pady=4)
+        
+        # Create gauge figure
+        fig = Figure(figsize=(3, 2.3), dpi=100, facecolor=SECTION_BG)
+        ax = fig.add_subplot(111)
+        
+        canvas = FigureCanvasTkAgg(fig, master=gauge_container)
+        canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True, padx=5, pady=2)
+        
+        tracker.gauge_axes.append(ax)
+        tracker.gauge_canvases.append(canvas)
+    
+    # Graph section header
+    graph_header = tk.Frame(main_container, background=BG_COLOR)
+    graph_header.pack(fill=tk.X, padx=30, pady=(8, 5))
+    
+    graph_label = tk.Label(
+        graph_header,
+        text="Balance History",
+        foreground=TEXT_COLOR,
+        background=BG_COLOR,
+        font=SECTION_TITLE_FONT
+    )
+    graph_label.pack(anchor=tk.W)
+    
+    # Create line graph
+    fig = Figure(figsize=(12, 3.5), dpi=100, facecolor=BG_COLOR)
+    axes = fig.add_subplot(111)
+    axes.set_facecolor(BG_COLOR)
+    
+    graph_container = tk.Frame(main_container, background=BG_COLOR)
+    graph_container.pack(fill=tk.BOTH, expand=True, padx=30, pady=(0, 15))
+    
+    canvas = FigureCanvasTkAgg(fig, master=graph_container)
+    canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
+    
+    tracker.canvas = canvas
+    tracker.axes = axes
+
+    # Initialize gauges and graph display
+    tracker._update_gauges()
+    tracker._update_graph()
+
+    # Start the main event loop
+    window.mainloop()
+
+
+if __name__ == "__main__":
+    create_ui()
